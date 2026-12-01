@@ -122,9 +122,12 @@ light(0.1, 0, 1.8, 0.2);       // Top
 
 const camera = new THREE.PerspectiveCamera(28, 1, 0.01, 20);
 
-// Pivot: the bag turns around its own vertical centre line.
-const pivot = new THREE.Group();
-scene.add(pivot);
+// Two pivots at the bag's centre: `tilt` tips and leans it relative to the camera (X and Z),
+// `spin` turns it around its own vertical centre line (Y).
+const tilt = new THREE.Group();
+const spin = new THREE.Group();
+tilt.add(spin);
+scene.add(tilt);
 
 // E&C floor shadow: a soft ellipse, radial-gradient(closest-side, rgba(40,20,10,.22), transparent),
 // about 92% of the pack's footprint, flat on the ground under it (brand core.js groupshot()).
@@ -172,8 +175,8 @@ new GLTFLoader().load('lamb_bag.json', (gltf) => {
   const box = new THREE.Box3().setFromObject(bag);
   box.getSize(bagSize);
   const centre = box.getCenter(new THREE.Vector3());
-  bag.position.set(-centre.x, -box.min.y, -centre.z); // base on y = 0, centred on the turning axis
-  pivot.add(bag);
+  bag.position.set(-centre.x, -centre.y, -centre.z); // centred on both pivots
+  spin.add(bag);
   shadow.position.y = 0.0005;
   contact.position.y = 0.001;
   fit();
@@ -194,7 +197,7 @@ function fit() {
   const byWidth = (bagSize.y * 0.95) / 2 / Math.tan(fov / 2) / camera.aspect;
   const dist = Math.max(byHeight, byWidth);
   const lookY = bagSize.y * 0.46;
-  camera.position.set(0, lookY + dist * 0.16, dist);
+  camera.position.set(0, lookY + dist * 0.13, dist);
   camera.lookAt(0, lookY, 0);
   camera.updateProjectionMatrix();
 }
@@ -202,15 +205,18 @@ addEventListener('resize', fit);
 fit();
 
 // Pointer → rotation. Centre of the screen shows the hero three-quarter view.
-const REST_YAW = 0.38, YAW_RANGE = 1.1, PITCH_RANGE = 0.16;
-let targetYaw = REST_YAW, targetPitch = 0, yaw = REST_YAW, pitch = 0;
-let dragging = false, dragX = 0, dragYaw = 0, moved = false;
+// Left/right turns the bag (Y) and leans it toward the pointer (Z); up/down tips it back and forth (X).
+// Tipping back (pointer up) goes further than tipping forward, so the underside of the pack comes into view.
+const REST_YAW = 0.38, YAW_RANGE = 1.1, PITCH_RANGE = 0.3, PITCH_BACK = 0.45, ROLL_RANGE = 0.2;
+let targetYaw = REST_YAW, targetPitch = 0, targetRoll = 0, yaw = REST_YAW, pitch = 0, roll = 0;
+let dragging = false, dragX = 0, dragY = 0, dragYaw = 0, dragPitch = 0, moved = false;
 
 function fromPointer(x, y) {
   const nx = (x / innerWidth) * 2 - 1;
   const ny = (y / innerHeight) * 2 - 1;
   targetYaw = REST_YAW + nx * YAW_RANGE;
-  targetPitch = ny * PITCH_RANGE;
+  targetPitch = ny < 0 ? ny * PITCH_BACK : ny * PITCH_RANGE;
+  targetRoll = -nx * ROLL_RANGE;
 }
 function markMoved() {
   if (!moved) { moved = true; hint.classList.add('is-done'); }
@@ -219,21 +225,28 @@ function markMoved() {
 addEventListener('pointermove', (e) => {
   if (e.pointerType === 'mouse') { fromPointer(e.clientX, e.clientY); markMoved(); }
   else if (dragging) {
-    targetYaw = dragYaw + ((e.clientX - dragX) / innerWidth) * Math.PI * 2;
+    const dx = (e.clientX - dragX) / innerWidth;
+    targetYaw = dragYaw + dx * Math.PI * 2;
+    targetPitch = THREE.MathUtils.clamp(dragPitch + ((e.clientY - dragY) / innerHeight) * 1.6, -PITCH_BACK, PITCH_RANGE);
+    targetRoll = THREE.MathUtils.clamp(-dx * 0.8, -ROLL_RANGE, ROLL_RANGE);
     markMoved();
   }
 });
 stage.addEventListener('pointerdown', (e) => {
-  if (e.pointerType !== 'mouse') { dragging = true; dragX = e.clientX; dragYaw = targetYaw; }
+  if (e.pointerType !== 'mouse') {
+    dragging = true; dragX = e.clientX; dragY = e.clientY; dragYaw = targetYaw; dragPitch = targetPitch;
+  }
 });
-addEventListener('pointerup', () => { dragging = false; });
-addEventListener('pointercancel', () => { dragging = false; });
-document.addEventListener('mouseleave', () => { targetYaw = REST_YAW; targetPitch = 0; });
+addEventListener('pointerup', () => { dragging = false; targetRoll = 0; });
+addEventListener('pointercancel', () => { dragging = false; targetRoll = 0; });
+document.addEventListener('mouseleave', () => { targetYaw = REST_YAW; targetPitch = 0; targetRoll = 0; });
 
-// Keyboard: arrows turn the bag too.
+// Keyboard: arrows turn and tip the bag too.
 addEventListener('keydown', (e) => {
   if (e.key === 'ArrowLeft') { targetYaw -= 0.25; markMoved(); }
   if (e.key === 'ArrowRight') { targetYaw += 0.25; markMoved(); }
+  if (e.key === 'ArrowUp') { targetPitch = Math.max(targetPitch - 0.1, -PITCH_BACK); markMoved(); }
+  if (e.key === 'ArrowDown') { targetPitch = Math.min(targetPitch + 0.1, PITCH_RANGE); markMoved(); }
 });
 
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -245,15 +258,29 @@ renderer.setAnimationLoop(() => {
   const k = 1 - Math.pow(1 - ease, dt * 60);
   yaw += (targetYaw - yaw) * k;
   pitch += (targetPitch - pitch) * k;
-  pivot.rotation.set(pitch * 0.5, yaw, 0, 'YXZ');
+  roll += (targetRoll - roll) * k;
+  spin.rotation.y = yaw;
+  tilt.rotation.set(pitch, 0, roll, 'XYZ');
 
   // The footprint follows the turn: wide when the bag faces you, deep when side-on.
   const c = Math.abs(Math.cos(yaw)), s = Math.abs(Math.sin(yaw));
   const footW = bagSize.x * c + bagSize.z * s;
   const footD = bagSize.x * s + bagSize.z * c;
-  shadow.scale.set(footW * 1.9, footD * 2.4, 1);
+
+  // Lift the centre just enough that the lowest corner stays on the floor while tipped or leaning.
+  const half = bagSize.y / 2;
+  const lowest = half * Math.cos(pitch) * Math.cos(roll) + (footD / 2) * Math.abs(Math.sin(pitch)) + (footW / 2) * Math.abs(Math.sin(roll));
+  tilt.position.y = lowest;
+  const lift = lowest - half;
+
+  // The shadow softens and fades a little as the bag rises; the contact shadow stays tight to the base.
+  const spread = 1 + lift * 6;
+  shadow.scale.set(footW * 1.9 * spread, footD * 2.4 * spread, 1);
+  shadow.material.opacity = Math.max(0.55, 1 - lift * 8);
   contact.scale.set(footW * 1.15, footD * 1.25, 1);
-  shadow.rotation.z = 0;
+  contact.material.opacity = Math.max(0.35, 1 - lift * 18);
+  shadow.position.x = contact.position.x = -Math.sin(roll) * half * 0.25;
+  shadow.position.z = contact.position.z = Math.sin(pitch) * half * 0.25;
   renderer.render(scene, camera);
 });
 </script>
