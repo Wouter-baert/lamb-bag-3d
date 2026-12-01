@@ -1,5 +1,11 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- viewport-fit=cover lets the page draw behind the iPhone status bar and Safari toolbar,
+     so the background runs edge to edge instead of Safari filling those strips flat. -->
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Lamb Bag 3D v2</title>
-<meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Asap:wght@400;600&display=swap">
 <style>
@@ -12,19 +18,25 @@
     color-scheme: light;
   }
   [hidden] { display: none !important; }
-  html, body { height: 100%; }
-  body {
-    background: var(--ec-lamb-tint);
+  html, body { height: 100%; margin: 0; }
+  html, body { background: var(--ec-lamb-tint); }
+  /* The lighting gradients sit on one fixed layer covering the whole screen, safe areas included. */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
   }
   /* Warm preset: a soft pool of Sunshine Yellow light falling from the top of the frame. */
-  :root[data-light="warm"] body {
+  :root[data-light="warm"] body::before {
     background:
       radial-gradient(ellipse 34% 9% at 48% 79%, rgba(255, 222, 120, 0.38), rgba(255, 222, 120, 0) 100%),
       radial-gradient(ellipse 30% 95% at 44% -12%, rgba(255, 220, 110, 0.55), rgba(255, 220, 110, 0.18) 55%, rgba(255, 220, 110, 0) 85%),
       var(--ec-lamb-tint);
   }
   /* Natural preset: a faint daylight glow from above and a little light where the sun meets the floor. */
-  :root[data-light="natural"] body {
+  :root[data-light="natural"] body::before {
     background:
       radial-gradient(ellipse 40% 10% at 52% 79%, rgba(255, 250, 235, 0.22), rgba(255, 250, 235, 0) 100%),
       radial-gradient(ellipse 70% 60% at 38% -10%, rgba(255, 252, 240, 0.30), rgba(255, 252, 240, 0) 75%),
@@ -73,6 +85,8 @@
     text-align: center; font-size: 15px;
   }
 </style>
+</head>
+<body>
 
 <div class="stage" id="stage" aria-label="3D model of the Edgard &amp; Cooper Fresh Lamb 2 kg paper bag (v2). Move the pointer to turn it." role="img"></div>
 <p class="loading" id="loading">Unpacking the bag…</p>
@@ -228,27 +242,38 @@ let bagSize = new THREE.Vector3(0.2, 0.37, 0.134);
 
 new GLTFLoader().load('lamb_bag_v2.json', (gltf) => {
   const bag = gltf.scene;
-  bag.traverse((o) => {
-    if (o.isMesh) {
-      o.material.side = THREE.DoubleSide;
-      if (o.material.map) o.material.map.anisotropy = renderer.capabilities.getMaxAnisotropy();
-      // Serrated paper top: the same cut-out the Blender material makes with its Alpha input
-      // (keep where (1 - v) * 450 > |fract(u * 190.625) - 0.5| * 3; glTF's v is Blender's 1 - v).
-      o.material.onBeforeCompile = (shader) => {
-        shader.fragmentShader = shader.fragmentShader.replace(
-          '#include <alphatest_fragment>',
-          `#include <alphatest_fragment>
-          if (vMapUv.y * 450.0 <= abs(fract(vMapUv.x * 190.625) - 0.5) * 3.0) discard;`
-        ).replace(
-          // Inside of the bag (seen in the gusset tuck and between the teeth): add the light
-          // that bounces around inside the paper, so it doesn't fall into unnatural dark patches.
-          '#include <emissivemap_fragment>',
-          `#include <emissivemap_fragment>
-          if (!gl_FrontFacing) totalEmissiveRadiance += diffuseColor.rgb * 0.45;`
-        );
-      };
-      o.material.needsUpdate = true;    }
-  });
+  // Serrated paper top: the same cut-out the Blender material makes with its Alpha input
+  // (keep where (1 - v) * 450 > |fract(u * 190.625) - 0.5| * 3; glTF's v is Blender's 1 - v).
+  const serrate = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <alphatest_fragment>',
+      `#include <alphatest_fragment>
+      if (vMapUv.y * 450.0 <= abs(fract(vMapUv.x * 190.625) - 0.5) * 3.0) discard;`
+    );
+  };
+  // The outside and the inside of the paper are drawn as two layers instead of one double-sided
+  // material: iOS Safari can report the wrong side (gl_FrontFacing), which lit the whole bag as
+  // if it were the inside. The inside layer (seen in the gusset tuck and between the teeth)
+  // gets the soft light that bounces around inside a paper bag.
+  const meshes = [];
+  bag.traverse((o) => { if (o.isMesh) meshes.push(o); });
+  for (const o of meshes) {
+    const outside = o.material;
+    outside.side = THREE.FrontSide;
+    if (outside.map) outside.map.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    outside.onBeforeCompile = serrate;
+    outside.needsUpdate = true;
+
+    const inside = outside.clone();
+    inside.side = THREE.BackSide;
+    inside.emissive = new THREE.Color(0xffffff);
+    inside.emissiveMap = outside.map;
+    inside.emissiveIntensity = 0.45;
+    inside.onBeforeCompile = serrate;
+    const inner = new THREE.Mesh(o.geometry, inside);
+    inner.position.copy(o.position); inner.quaternion.copy(o.quaternion); inner.scale.copy(o.scale);
+    o.parent.add(inner);
+  }
   const box = new THREE.Box3().setFromObject(bag);
   box.getSize(bagSize);
   const centre = box.getCenter(new THREE.Vector3());
@@ -361,3 +386,5 @@ renderer.setAnimationLoop(() => {
   renderer.render(scene, camera);
 });
 </script>
+</body>
+</html>
