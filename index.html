@@ -1,0 +1,259 @@
+<title>Lamb Bag 3D</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Asap:wght@400;600&display=swap">
+<style>
+  /* Layout: one full-bleed stage in the Lamb Tint, the bag centred, standing on a soft E&C floor shadow. */
+  :root {
+    --ec-lamb-tint: #B1CD71;   /* Lamb trio Tint: the background */
+    --ec-lamb-primary: #42914E;
+    --ec-lamb-deep: #275233;   /* Lamb trio Deep: functional text */
+    --ec-font-body: "Asap", system-ui, sans-serif;
+    color-scheme: light;
+  }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body {
+    background: var(--ec-lamb-tint);
+    color: var(--ec-lamb-deep);
+    font-family: var(--ec-font-body);
+    overflow: hidden;
+  }
+  .stage {
+    position: fixed; inset: 0;
+    touch-action: none;
+    cursor: grab;
+  }
+  .stage:active { cursor: grabbing; }
+  canvas { display: block; width: 100%; height: 100%; }
+  .hint {
+    position: fixed; left: 0; right: 0;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 28px);
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    margin: 0;
+    text-align: center;
+    font-size: 14px; font-weight: 600;
+    letter-spacing: 0.04em;
+    opacity: 0.75;
+    pointer-events: none;
+    transition: opacity 0.6s ease;
+  }
+  .hint.is-done { opacity: 0; }
+  .loading {
+    position: fixed; inset: 0;
+    display: grid; place-items: center;
+    margin: 0;
+    font-size: 15px; font-weight: 600;
+    pointer-events: none;
+    transition: opacity 0.4s ease;
+  }
+  .loading.is-hidden { opacity: 0; }
+  .error {
+    position: fixed; inset: 0;
+    display: grid; place-items: center;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    text-align: center; font-size: 15px;
+  }
+</style>
+
+<div class="stage" id="stage" aria-label="3D model of the Edgard &amp; Cooper Fresh Lamb 2 kg bag. Move the pointer to turn it." role="img"></div>
+<p class="loading" id="loading">Unpacking the bag…</p>
+<p class="hint" id="hint">Move your mouse to turn the bag</p>
+<p class="error" id="error" hidden>The 3D bag could not load. Reload the page, or open it in a browser with WebGL turned on.</p>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.165.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const stage = document.getElementById('stage');
+const hint = document.getElementById('hint');
+const loading = document.getElementById('loading');
+const errorEl = document.getElementById('error');
+
+const isTouch = matchMedia('(hover: none)').matches;
+if (isTouch) hint.textContent = 'Drag to turn the bag';
+
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+} catch (e) {
+  loading.hidden = true; errorEl.hidden = false;
+  throw e;
+}
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+// Colour matches the Blender hero render: "Standard" view transform (no tone mapping),
+// a flat white world and the same four lights (Key, Fill, Rim, Top), positions mapped from Blender.
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.setClearColor(0x000000, 0);
+stage.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const pmrem = new THREE.PMREMGenerator(renderer);
+const worldScene = new THREE.Scene();
+worldScene.add(new THREE.Mesh(
+  new THREE.SphereGeometry(5, 32, 16),
+  new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.BackSide })
+));
+scene.environment = pmrem.fromScene(worldScene, 0).texture;
+scene.environmentIntensity = 0.6;
+
+// Blender (x, y, z) -> three.js (x, z, -y); the bag's front faces +z.
+function light(intensity, x, y, z) {
+  const l = new THREE.DirectionalLight(0xffffff, intensity);
+  l.position.set(x, y, z);
+  scene.add(l);
+  return l;
+}
+light(1.75, 0.95, 0.45, 1.55); // Key, front right
+light(0.6, -1.6, 0.55, 1.1);   // Fill, front left
+light(0.4, 0.85, 1.0, -0.8);   // Rim, back right
+light(0.1, 0, 1.8, 0.2);       // Top
+
+const camera = new THREE.PerspectiveCamera(28, 1, 0.01, 20);
+
+// Pivot: the bag turns around its own vertical centre line.
+const pivot = new THREE.Group();
+scene.add(pivot);
+
+// E&C floor shadow: a soft ellipse, radial-gradient(closest-side, rgba(40,20,10,.22), transparent),
+// about 92% of the pack's footprint, flat on the ground under it (brand core.js groupshot()).
+function shadowTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+  grad.addColorStop(0, 'rgba(40,20,10,0.22)');
+  grad.addColorStop(0.45, 'rgba(40,20,10,0.15)');
+  grad.addColorStop(1, 'rgba(40,20,10,0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 256, 256);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const shadow = new THREE.Mesh(
+  new THREE.PlaneGeometry(1, 1),
+  new THREE.MeshBasicMaterial({ map: shadowTexture(), transparent: true, depthWrite: false, toneMapped: false })
+);
+shadow.rotation.x = -Math.PI / 2;
+shadow.renderOrder = -1;
+scene.add(shadow);
+
+// A tighter contact shadow right under the base, so the bag sits on the ground instead of floating.
+const contact = new THREE.Mesh(
+  new THREE.PlaneGeometry(1, 1),
+  new THREE.MeshBasicMaterial({ map: shadowTexture(), transparent: true, opacity: 1, depthWrite: false, toneMapped: false })
+);
+contact.rotation.x = -Math.PI / 2;
+contact.renderOrder = -1;
+scene.add(contact);
+
+let bagSize = new THREE.Vector3(0.2, 0.37, 0.134);
+
+new GLTFLoader().load('lamb_bag.json', (gltf) => {
+  const bag = gltf.scene;
+  bag.traverse((o) => {
+    if (o.isMesh) {
+      o.material.side = THREE.FrontSide;
+      if (o.material.map) o.material.map.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    }
+  });
+  const box = new THREE.Box3().setFromObject(bag);
+  box.getSize(bagSize);
+  const centre = box.getCenter(new THREE.Vector3());
+  bag.position.set(-centre.x, -box.min.y, -centre.z); // base on y = 0, centred on the turning axis
+  pivot.add(bag);
+  shadow.position.y = 0.0005;
+  contact.position.y = 0.001;
+  fit();
+  loading.classList.add('is-hidden');
+  setTimeout(() => { loading.hidden = true; }, 450);
+}, undefined, () => {
+  loading.hidden = true; errorEl.hidden = false;
+});
+
+function fit() {
+  const w = stage.clientWidth, h = stage.clientHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  // Keep the bag at about 62% of the screen height (less on narrow screens), centred, seen from slightly above.
+  const fov = THREE.MathUtils.degToRad(camera.fov);
+  const targetH = bagSize.y / 0.62;
+  const byHeight = targetH / 2 / Math.tan(fov / 2);
+  const byWidth = (bagSize.y * 0.95) / 2 / Math.tan(fov / 2) / camera.aspect;
+  const dist = Math.max(byHeight, byWidth);
+  const lookY = bagSize.y * 0.46;
+  camera.position.set(0, lookY + dist * 0.16, dist);
+  camera.lookAt(0, lookY, 0);
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', fit);
+fit();
+
+// Pointer → rotation. Centre of the screen shows the hero three-quarter view.
+const REST_YAW = 0.38, YAW_RANGE = 1.1, PITCH_RANGE = 0.16;
+let targetYaw = REST_YAW, targetPitch = 0, yaw = REST_YAW, pitch = 0;
+let dragging = false, dragX = 0, dragYaw = 0, moved = false;
+
+function fromPointer(x, y) {
+  const nx = (x / innerWidth) * 2 - 1;
+  const ny = (y / innerHeight) * 2 - 1;
+  targetYaw = REST_YAW + nx * YAW_RANGE;
+  targetPitch = ny * PITCH_RANGE;
+}
+function markMoved() {
+  if (!moved) { moved = true; hint.classList.add('is-done'); }
+}
+
+addEventListener('pointermove', (e) => {
+  if (e.pointerType === 'mouse') { fromPointer(e.clientX, e.clientY); markMoved(); }
+  else if (dragging) {
+    targetYaw = dragYaw + ((e.clientX - dragX) / innerWidth) * Math.PI * 2;
+    markMoved();
+  }
+});
+stage.addEventListener('pointerdown', (e) => {
+  if (e.pointerType !== 'mouse') { dragging = true; dragX = e.clientX; dragYaw = targetYaw; }
+});
+addEventListener('pointerup', () => { dragging = false; });
+addEventListener('pointercancel', () => { dragging = false; });
+document.addEventListener('mouseleave', () => { targetYaw = REST_YAW; targetPitch = 0; });
+
+// Keyboard: arrows turn the bag too.
+addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowLeft') { targetYaw -= 0.25; markMoved(); }
+  if (e.key === 'ArrowRight') { targetYaw += 0.25; markMoved(); }
+});
+
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const ease = reduceMotion ? 1 : 0.08;
+const clock = new THREE.Clock();
+
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const k = 1 - Math.pow(1 - ease, dt * 60);
+  yaw += (targetYaw - yaw) * k;
+  pitch += (targetPitch - pitch) * k;
+  pivot.rotation.set(pitch * 0.5, yaw, 0, 'YXZ');
+
+  // The footprint follows the turn: wide when the bag faces you, deep when side-on.
+  const c = Math.abs(Math.cos(yaw)), s = Math.abs(Math.sin(yaw));
+  const footW = bagSize.x * c + bagSize.z * s;
+  const footD = bagSize.x * s + bagSize.z * c;
+  shadow.scale.set(footW * 1.9, footD * 2.4, 1);
+  contact.scale.set(footW * 1.15, footD * 1.25, 1);
+  shadow.rotation.z = 0;
+  renderer.render(scene, camera);
+});
+</script>
