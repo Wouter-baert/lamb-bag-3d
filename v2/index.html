@@ -111,7 +111,7 @@ const loading = document.getElementById('loading');
 const errorEl = document.getElementById('error');
 
 const isTouch = matchMedia('(hover: none)').matches;
-if (isTouch) hint.textContent = 'Drag to turn the bag';
+if (isTouch) hint.textContent = 'Drag to turn · pinch to zoom';
 
 let renderer;
 try {
@@ -288,7 +288,31 @@ new GLTFLoader().load('lamb_bag_v2.json', (gltf) => {
   loading.hidden = true; errorEl.hidden = false;
 });
 
+// Zoom (touch): the camera shows a cropped window of the full frame, zoom× smaller, whose
+// top-left corner is (zoomX, zoomY) in CSS pixels of the full frame. 1 = the whole frame.
+const MAX_ZOOM = 4;
+let zoom = 1, zoomX = 0, zoomY = 0;          // what is shown now
+let goalZoom = 1, goalX = 0, goalY = 0;      // where a double-tap animates to
+
+function clampView(z, x, y) {
+  const w = stage.clientWidth, h = stage.clientHeight;
+  z = THREE.MathUtils.clamp(z, 1, MAX_ZOOM);
+  return [z, THREE.MathUtils.clamp(x, 0, w - w / z), THREE.MathUtils.clamp(y, 0, h - h / z)];
+}
+function applyView() {
+  const w = stage.clientWidth, h = stage.clientHeight;
+  if (zoom <= 1.001) camera.clearViewOffset();
+  else camera.setViewOffset(w, h, zoomX, zoomY, w / zoom, h / zoom);
+  camera.updateProjectionMatrix();
+}
+// Zoom so that the frame point under screen point (sx, sy) stays under it.
+function zoomAround(z, sx, sy, fromZoom = zoom, fromX = zoomX, fromY = zoomY) {
+  const fx = fromX + sx / fromZoom, fy = fromY + sy / fromZoom;
+  return clampView(z, fx - sx / z, fy - sy / z);
+}
+
 function fit() {
+  zoom = goalZoom = 1; zoomX = zoomY = goalX = goalY = 0;
   const w = stage.clientWidth, h = stage.clientHeight;
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
@@ -301,7 +325,7 @@ function fit() {
   const lookY = bagSize.y * 0.46;
   camera.position.set(0, lookY + dist * 0.13, dist);
   camera.lookAt(0, lookY, 0);
-  camera.updateProjectionMatrix();
+  applyView();
 }
 addEventListener('resize', fit);
 fit();
@@ -324,23 +348,85 @@ function markMoved() {
   if (!moved) { moved = true; hint.classList.add('is-done'); }
 }
 
+// Touch: one finger turns and tips the bag; two fingers pinch to zoom and move around the
+// zoomed view; a double-tap zooms in on that spot, or back out when already zoomed.
+const touches = new Map();          // pointerId -> { x, y }
+let pinch = null;                   // { dist, midX, midY, zoom, x, y } at the start of a pinch
+let lastTap = { t: 0, x: 0, y: 0 }, tapStart = null;
+
+function startDrag(p) {
+  dragging = true; dragX = p.x; dragY = p.y; dragYaw = targetYaw; dragPitch = targetPitch;
+}
+function startPinch() {
+  const [a, b] = [...touches.values()];
+  pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, midX: (a.x + b.x) / 2, midY: (a.y + b.y) / 2, zoom, x: zoomX, y: zoomY };
+  dragging = false; targetRoll = 0;
+}
+
 addEventListener('pointermove', (e) => {
-  if (e.pointerType === 'mouse') { fromPointer(e.clientX, e.clientY); markMoved(); }
-  else if (dragging) {
+  if (e.pointerType === 'mouse') { fromPointer(e.clientX, e.clientY); markMoved(); return; }
+  if (!touches.has(e.pointerId)) return;
+  touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch && touches.size >= 2) {
+    const [a, b] = [...touches.values()];
+    const dist = Math.hypot(a.x - b.x, a.y - b.y);
+    const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
+    // Keep the frame point that was under the fingers' midpoint under the new midpoint.
+    const fx = pinch.x + pinch.midX / pinch.zoom, fy = pinch.y + pinch.midY / pinch.zoom;
+    const z = THREE.MathUtils.clamp(pinch.zoom * dist / pinch.dist, 1, MAX_ZOOM);
+    [zoom, zoomX, zoomY] = clampView(z, fx - midX / z, fy - midY / z);
+    [goalZoom, goalX, goalY] = [zoom, zoomX, zoomY];
+    applyView();
+    markMoved();
+  } else if (dragging) {
     const dx = (e.clientX - dragX) / innerWidth;
     targetYaw = dragYaw + dx * Math.PI * 2;
     targetPitch = THREE.MathUtils.clamp(dragPitch + ((e.clientY - dragY) / innerHeight) * 1.6, -PITCH_BACK, PITCH_RANGE);
     targetRoll = THREE.MathUtils.clamp(-dx * 0.8, -ROLL_RANGE, ROLL_RANGE);
+    if (tapStart && Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) > 12) tapStart = null;
     markMoved();
   }
 });
 stage.addEventListener('pointerdown', (e) => {
-  if (e.pointerType !== 'mouse') {
-    dragging = true; dragX = e.clientX; dragY = e.clientY; dragYaw = targetYaw; dragPitch = targetPitch;
+  if (e.pointerType === 'mouse') return;
+  touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (touches.size === 1) {
+    startDrag(touches.get(e.pointerId));
+    tapStart = { x: e.clientX, y: e.clientY, t: performance.now() };
+  } else if (touches.size === 2) {
+    tapStart = null;
+    startPinch();
   }
 });
-addEventListener('pointerup', () => { dragging = false; targetRoll = 0; });
-addEventListener('pointercancel', () => { dragging = false; targetRoll = 0; });
+function endTouch(e) {
+  if (e.pointerType === 'mouse') { dragging = false; targetRoll = 0; return; }
+  if (!touches.delete(e.pointerId)) return;
+  if (touches.size === 1) {
+    // Back to one finger after a pinch: carry on turning from here, without a jump.
+    pinch = null; startDrag([...touches.values()][0]);
+  } else if (touches.size === 0) {
+    dragging = false; pinch = null; targetRoll = 0;
+    // Double-tap: zoom 2.5× on that spot, or back out to the whole frame.
+    if (e.type === 'pointerup' && tapStart && performance.now() - tapStart.t < 250) {
+      const now = performance.now();
+      if (now - lastTap.t < 320 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40) {
+        if (zoom > 1.05) [goalZoom, goalX, goalY] = [1, 0, 0];
+        else [goalZoom, goalX, goalY] = zoomAround(2.5, e.clientX, e.clientY);
+        // A double-tap is not a turn: undo the small nudge the two taps gave.
+        targetYaw = dragYaw; targetPitch = dragPitch;
+        lastTap.t = 0;
+      } else {
+        lastTap = { t: now, x: e.clientX, y: e.clientY };
+      }
+    }
+    tapStart = null;
+  }
+}
+addEventListener('pointerup', endTouch);
+addEventListener('pointercancel', endTouch);
+// Keep Safari from zooming the whole page: only the bag zooms.
+document.addEventListener('gesturestart', (e) => e.preventDefault());
+document.addEventListener('dblclick', (e) => e.preventDefault());
 document.addEventListener('mouseleave', () => { targetYaw = REST_YAW; targetPitch = 0; targetRoll = 0; });
 
 // Keyboard: arrows turn and tip the bag too.
@@ -361,6 +447,13 @@ renderer.setAnimationLoop(() => {
   yaw += (targetYaw - yaw) * k;
   pitch += (targetPitch - pitch) * k;
   roll += (targetRoll - roll) * k;
+  // Ease toward a double-tap zoom (a pinch sets the view directly, so this is a no-op then).
+  if (!pinch && (Math.abs(goalZoom - zoom) > 0.001 || Math.abs(goalX - zoomX) > 0.1 || Math.abs(goalY - zoomY) > 0.1)) {
+    const kz = reduceMotion ? 1 : 1 - Math.pow(1 - 0.2, dt * 60);
+    zoom += (goalZoom - zoom) * kz; zoomX += (goalX - zoomX) * kz; zoomY += (goalY - zoomY) * kz;
+    if (Math.abs(goalZoom - zoom) < 0.001) [zoom, zoomX, zoomY] = [goalZoom, goalX, goalY];
+    applyView();
+  }
   spin.rotation.y = yaw;
   tilt.rotation.set(pitch, 0, roll, 'XYZ');
 
